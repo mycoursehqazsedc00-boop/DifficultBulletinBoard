@@ -72,6 +72,9 @@ end
 -- return:      [string]        message with hyperlinks stripped
 function DBB2.api.StripHyperlinks(message)
   if not message then return "" end
+  if C_StringUtil and type(C_StringUtil.StripHyperlinks) == "function" then
+    return C_StringUtil.StripHyperlinks(message, false, true)
+  end
   -- Remove color codes |cXXXXXXXX and |r
   local clean = string_gsub(message, "|c%x%x%x%x%x%x%x%x", "")
   clean = string_gsub(clean, "|r", "")
@@ -206,7 +209,7 @@ end
 -- 'sender'     [string]        the sender name
 -- 'channel'    [string]        the channel name
 -- 'type'       [string]        the message type (CHAT_MSG_GUILD, CHAT_MSG_CHANNEL, etc)
-function DBB2.api.AddMessage(message, sender, channel, msgType)
+function DBB2.api.AddMessage(message, sender, channel, msgType, senderGuid)
   -- Guard against nil message
   if not message then return end
   
@@ -284,6 +287,7 @@ function DBB2.api.AddMessage(message, sender, channel, msgType)
     _rawMessage = rawMessage,
     _hasCJKOrigin = hasCJKOrigin,
     _cleanLower = string_lower(DBB2.api.StripHyperlinks(message)),
+    _senderGuid = senderGuid,
     sender = sender or "Unknown",
     channel = channel or "",
     time = time(),

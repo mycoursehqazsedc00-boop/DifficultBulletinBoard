@@ -283,14 +283,18 @@ end
 local _hasUnitXP = nil
 local _lastTaskbarNotify = 0
 local function NotifyTaskbar()
+  local now = GetTime()
+  if now - _lastTaskbarNotify < 5 then return end
   if _hasUnitXP == nil then
     _hasUnitXP = pcall(UnitXP, "nop", "nop") and true or false
   end
-  if not _hasUnitXP then return end
-  local now = GetTime()
-  if now - _lastTaskbarNotify < 5 then return end
-  _lastTaskbarNotify = now
-  pcall(UnitXP, "notify", "taskbarIcon")
+  if _hasUnitXP then
+    _lastTaskbarNotify = now
+    pcall(UnitXP, "notify", "taskbarIcon")
+  elseif type(FlashClientIcon) == "function" then
+    _lastTaskbarNotify = now
+    pcall(FlashClientIcon, true)
+  end
 end
 
 function DBB2.api.SendNotification(categoryName, sender, message)
@@ -333,6 +337,11 @@ function DBB2.api.SendNotification(categoryName, sender, message)
   elseif playSound then
     -- Play sound immediately if no raid warn (chat only mode)
     PlaySoundFile("Interface\\AddOns\\DifficultBulletinBoard\\sound\\duck.wav")
+  end
+
+  -- ClassicAPI: flash taskbar icon if the client is in the background
+  if type(FlashClientIcon) == "function" then
+    FlashClientIcon()
   end
 end
 

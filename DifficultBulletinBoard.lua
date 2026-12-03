@@ -393,7 +393,8 @@ DBB2:SetScript("OnEvent", function()
       end
     end
     
-    DBB2.api.AddMessage(message, sender, channel, event)
+    local senderGuid = (type(GetCurrentChatGUID) == "function") and GetCurrentChatGUID() or nil
+    DBB2.api.AddMessage(message, sender, channel, event, senderGuid)
   end
   
   if event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL" or event == "CHAT_MSG_PARTY" or event == "CHAT_MSG_WHISPER" then
@@ -417,7 +418,8 @@ DBB2:SetScript("OnEvent", function()
       return
     end
     
-    DBB2.api.AddMessage(message, sender, channel, event)
+    local senderGuid = (type(GetCurrentChatGUID) == "function") and GetCurrentChatGUID() or nil
+    DBB2.api.AddMessage(message, sender, channel, event, senderGuid)
   end
   
   if event == "CHAT_MSG_HARDCORE" then
@@ -435,7 +437,8 @@ DBB2:SetScript("OnEvent", function()
       DBB2.api.SetHardcoreChatActive()
     end
     
-    DBB2.api.AddMessage(message, sender, "Hardcore", event)
+    local senderGuid = (type(GetCurrentChatGUID) == "function") and GetCurrentChatGUID() or nil
+    DBB2.api.AddMessage(message, sender, "Hardcore", event, senderGuid)
   end
   
   if event == "CHAT_MSG_SYSTEM" then

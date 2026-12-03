@@ -148,9 +148,9 @@ DBB2:RegisterModule("gui", function()
     end
   end
   
-  -- Class color lookup (ClassicAPI C_PlayerCache optional, cached per session)
+  -- Class color lookup (ClassicAPI GetPlayerInfoByGUID + C_PlayerCache optional, cached per session)
   local _classColorCache = {}
-  function DBB2.api.GetSenderClassColor(sender)
+  function DBB2.api.GetSenderClassColor(sender, guid)
     if not sender or sender == "" or sender == "Unknown" or sender == "System" then
       return "|cffffffff"
     end
@@ -158,14 +158,20 @@ DBB2:RegisterModule("gui", function()
     if cached then
       return cached
     end
-    if C_PlayerCache and type(C_PlayerCache.GetPlayerInfoByName) == "function" then
-      local _, englishClass = C_PlayerCache.GetPlayerInfoByName(sender)
-      if englishClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[englishClass] then
-        local c = RAID_CLASS_COLORS[englishClass]
-        local hex = string.format("|cff%02x%02x%02x", math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5), math.floor(c.b * 255 + 0.5))
-        _classColorCache[sender] = hex
-        return hex
-      end
+    local englishClass = nil
+    if guid and type(GetPlayerInfoByGUID) == "function" then
+      local _, cls = GetPlayerInfoByGUID(guid)
+      englishClass = cls
+    end
+    if not englishClass and C_PlayerCache and type(C_PlayerCache.GetPlayerInfoByName) == "function" then
+      local _, cls = C_PlayerCache.GetPlayerInfoByName(sender)
+      englishClass = cls
+    end
+    if englishClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[englishClass] then
+      local c = RAID_CLASS_COLORS[englishClass]
+      local hex = string.format("|cff%02x%02x%02x", math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5), math.floor(c.b * 255 + 0.5))
+      _classColorCache[sender] = hex
+      return hex
     end
     return "|cffffffff"
   end
@@ -485,8 +491,8 @@ DBB2:RegisterModule("gui", function()
                 end
               end
               
-              -- Determine class color (ClassicAPI C_PlayerCache optional)
-              local classColor = DBB2.api.GetSenderClassColor(msg.sender)
+              -- Determine class color (ClassicAPI GetPlayerInfoByGUID / C_PlayerCache optional)
+              local classColor = DBB2.api.GetSenderClassColor(msg.sender, msg._senderGuid)
               
               row:SetData(msg.sender, msg.message, timeStr, classColor)
               row._msgTime = msg.time  -- Store for lightweight time updates
@@ -1059,7 +1065,7 @@ DBB2:RegisterModule("gui", function()
                   row:SetPoint("RIGHT", catFrame, "RIGHT", 0, 0)
                   
                   local timeStr, isOverHour = DBB2.api.FormatMessageTime(msg.time)
-                  local classColor = DBB2.api.GetSenderClassColor(msg.sender)
+                  local classColor = DBB2.api.GetSenderClassColor(msg.sender, msg._senderGuid)
                   row:SetData(msg.sender, msg.message, timeStr, classColor)
                   row._msgTime = msg.time  -- Store for lightweight time updates
                   row.message:SetTextColor(0.9, 0.9, 0.9, 1)

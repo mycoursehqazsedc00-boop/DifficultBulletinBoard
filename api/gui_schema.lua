@@ -447,6 +447,13 @@ function DBB2.schema.CreateMessageRow(name, parent)
         ChatFrameEditBox:SetText("/w " .. sender .. " ")
       end
     elseif arg1 == "RightButton" then
+      if IsControlKeyDown() and type(CopyToClipboard) == "function" then
+        local fullMsg = this:GetParent()._fullMessage or ""
+        local clip = (fullMsg ~= "") and (sender .. ": " .. fullMsg) or sender
+        CopyToClipboard(clip, true)
+        DEFAULT_CHAT_FRAME:AddMessage("|cFF00FF00[DBB]|r Copied message from " .. sender .. " to clipboard.")
+        return
+      end
       ChatFrameEditBox:Show()
       ChatFrameEditBox:SetFocus()
       ChatFrameEditBox:SetText("/invite " .. sender)
