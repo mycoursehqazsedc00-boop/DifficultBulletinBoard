@@ -817,18 +817,19 @@ function DBB2.api.GetMessageCategories(msgObj, ignoreSelected, ignoreFilterTags)
   end
   local rev = DBB2._catConfigRev or 1
   local modeKey = (ignoreSelected and "1" or "0") .. ":" .. (ignoreFilterTags and "1" or "0")
-  if msgObj._catCache and msgObj._catCacheRev == rev and msgObj._catCacheMsg == msgObj.message and msgObj._catCache[modeKey] then
+  local catInput = msgObj._catText or msgObj.message
+  if msgObj._catCache and msgObj._catCacheRev == rev and msgObj._catCacheMsg == catInput and msgObj._catCache[modeKey] then
     if DBB2.perf then
       DBB2.perf.categorizeCacheHits = DBB2.perf.categorizeCacheHits + 1
     end
     return msgObj._catCache[modeKey]
   end
-  if msgObj._catCacheRev ~= rev or msgObj._catCacheMsg ~= msgObj.message then
+  if not msgObj._catCache or msgObj._catCacheRev ~= rev or msgObj._catCacheMsg ~= catInput then
     msgObj._catCache = {}
     msgObj._catCacheRev = rev
-    msgObj._catCacheMsg = msgObj.message
+    msgObj._catCacheMsg = catInput
   end
-  local res = DBB2.api.CategorizeMessage(msgObj.message, ignoreSelected, ignoreFilterTags)
+  local res = DBB2.api.CategorizeMessage(catInput, ignoreSelected, ignoreFilterTags)
   msgObj._catCache[modeKey] = res
   return res
 end

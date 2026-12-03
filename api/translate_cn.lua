@@ -328,9 +328,11 @@ function DBB2.api.TranslateCN(message)
 
   local segments = SegmentLinks(message)
 
-  -- Tier 1: Check WoWTranslate User Dictionary / Ranked Cache / Shared Dictionary
+  -- Tier 1: Check WoWTranslate User Dictionary / Ranked Cache / Shared Dictionary (target-scoped)
   if hasCJK and type(WoWTranslate_CacheGet) == "function" then
-    local cached, found = WoWTranslate_CacheGet(message)
+    local wtKey = (type(WoWTranslate_GetCacheKeyForTarget) == "function")
+      and WoWTranslate_GetCacheKeyForTarget(message) or message
+    local cached, found = WoWTranslate_CacheGet(wtKey)
     if found and cached and cached ~= "" then
       local out = ReconstructWithLinks(segments, cached)
       out = string_gsub(out, "%s+", " ")
@@ -391,7 +393,10 @@ function DBB2.api.UpgradeMessageTranslation(msgObj)
   if not raw or raw == "" then
     return false
   end
-  local cached, found = WoWTranslate_CacheGet(raw)
+  local activeTarget = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
+  local wtKey = (type(WoWTranslate_GetCacheKeyForTarget) == "function")
+    and WoWTranslate_GetCacheKeyForTarget(raw, activeTarget) or raw
+  local cached, found = WoWTranslate_CacheGet(wtKey)
   if not found or not cached or cached == "" then
     return false
   end
@@ -400,6 +405,10 @@ function DBB2.api.UpgradeMessageTranslation(msgObj)
   upgraded = string_gsub(upgraded, "%s+", " ")
   upgraded = string_gsub(upgraded, "%s+$", "")
   if upgraded ~= "" and upgraded ~= msgObj.message then
+    -- Preserve English text for category matching when displaying non-English target (KO/ES)
+    if activeTarget ~= "en" and not msgObj._catText then
+      msgObj._catText = msgObj.message
+    end
     _translateMemo[raw] = upgraded
     msgObj.message = upgraded
     msgObj._catCache = nil
@@ -459,17 +468,18 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
   if plainText == "" then return false end
 
   msgObj._wtRequested = true
-  return WoWTranslate_API.Translate(plainText, function(translation, err)
-    if not translation or translation == "" then return end
-    if type(WoWTranslate_CacheSave) == "function" then
-      WoWTranslate_CacheSave(raw, translation)
-    end
-    local reconstructed = ReconstructWithLinks(segments, translation)
-    reconstructed = string_gsub(reconstructed, "%s+", " ")
-    reconstructed = string_gsub(reconstructed, "%s+$", "")
-    if reconstructed ~= "" and reconstructed ~= msgObj.message then
-      _translateMemo[raw] = reconstructed
-      msgObj.message = reconstructed
+  local activeTarget = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
+
+  local function ApplyAsyncResult(finalText)
+    if not finalText or finalText == "" then return end
+    finalText = string_gsub(finalText, "%s+", " ")
+    finalText = string_gsub(finalText, "%s+$", "")
+    if finalText ~= "" and finalText ~= msgObj.message then
+      if activeTarget ~= "en" and not msgObj._catText then
+        msgObj._catText = msgObj.message
+      end
+      _translateMemo[raw] = finalText
+      msgObj.message = finalText
       msgObj._catCache = nil
       msgObj._cleanLower = nil
       msgObj._wtUpgraded = true
@@ -477,7 +487,7 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
         DBB2.perf.wtAsyncUpgrades = DBB2.perf.wtAsyncUpgrades + 1
       end
       if DBB2 and DBB2.Trace then
-        DBB2:Trace("TRANSLATE", "async DLL upgrade: " .. string_sub(reconstructed, 1, 60))
+        DBB2:Trace("TRANSLATE", "async DLL upgrade: " .. string_sub(finalText, 1, 60))
       end
       if DBB2.gui and DBB2.gui:IsShown() then
         if DBB2.gui.UpdateMessages then DBB2.gui:UpdateMessages() end
@@ -490,6 +500,22 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
         end
       end
     end
+  end
+
+  -- Hub v2 fast-path: delegates full pipeline (KO/ES/EN glossaries, X=Y, item pivot, placeholders)
+  if type(WoWTranslate_TranslateExternal) == "function" then
+    return WoWTranslate_TranslateExternal(raw, function(finalText, err)
+      ApplyAsyncResult(finalText)
+    end, "LOW")
+  end
+
+  -- Legacy fallback for older WoWTranslate versions
+  return WoWTranslate_API.Translate(plainText, function(translation, err)
+    if not translation or translation == "" then return end
+    if type(WoWTranslate_CacheSave) == "function" then
+      WoWTranslate_CacheSave(raw, translation)
+    end
+    ApplyAsyncResult(ReconstructWithLinks(segments, translation))
   end, "zh", "LOW")
 end
 
@@ -498,8 +524,10 @@ local wtSubFrame = CreateFrame("Frame")
 wtSubFrame:RegisterEvent("PLAYER_LOGIN")
 wtSubFrame:SetScript("OnEvent", function()
   if type(WoWTranslate_RegisterCallback) ~= "function" then return end
-  WoWTranslate_RegisterCallback("ON_TRANSLATED", function(rawText, translated)
+  WoWTranslate_RegisterCallback("ON_TRANSLATED", function(rawText, translated, targetLang)
     if not rawText or rawText == "" or not translated or translated == "" then return end
+    local activeTarget = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
+    if targetLang and targetLang ~= activeTarget then return end
     local segments = SegmentLinks(rawText)
     local upgraded = ReconstructWithLinks(segments, translated)
     upgraded = string_gsub(upgraded, "%s+", " ")
@@ -520,6 +548,9 @@ wtSubFrame:SetScript("OnEvent", function()
     for i = 1, table.getn(DBB2.messages) do
       local m = DBB2.messages[i]
       if m and m._rawMessage == rawText and m.message ~= upgraded then
+        if activeTarget ~= "en" and not m._catText then
+          m._catText = m.message
+        end
         m.message = upgraded
         m._catCache = nil
         m._cleanLower = nil
