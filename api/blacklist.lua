@@ -238,32 +238,36 @@ end
 -- Returns: matched (boolean), matchedKeywords (table of matched keyword strings)
 function DBB2.api.IsMessageBlacklistedByKeyword(message)
   DBB2.api.InitBlacklist()
-  if not DBB2_Config.blacklist.enabled then return false, {} end
-  if not message then return false, {} end
-  
-  local matchedKeywords = {}
+  if not DBB2_Config.blacklist.enabled then return false, nil end
+  if not message then return false, nil end
+
+  local keywords = DBB2_Config.blacklist.keywords
+  if not keywords then return false, nil end
+  local kwCount = table_getn(keywords)
+  if kwCount == 0 then return false, nil end
+
   local lowerMessage = string_lower(message)
-  
-  for _, keyword in ipairs(DBB2_Config.blacklist.keywords) do
+  local wcMatch = DBB2.api.wildcards and DBB2.api.wildcards.Match
+
+  for i = 1, kwCount do
+    local keyword = keywords[i]
+    local lowerKeyword = string_lower(keyword)
     local matched = false
-    
-    if DBB2.api.IsKeywordWildcardPattern(keyword) then
-      -- Wildcard pattern: use wildcards API for matching (case-insensitive)
-      if DBB2.api.wildcards and DBB2.api.wildcards.Match then
-        matched = DBB2.api.wildcards.Match(message, keyword, true)
+
+    if DBB2.api.IsKeywordWildcardPattern(lowerKeyword) then
+      if wcMatch then
+        matched = wcMatch(lowerMessage, lowerKeyword, false)
       end
     else
-      -- Plain keyword: use word boundary matching
-      local lowerKeyword = string_lower(keyword)
       matched = DBB2.api.MatchKeywordWithBoundary(lowerMessage, lowerKeyword)
     end
-    
+
     if matched then
-      table_insert(matchedKeywords, keyword)
+      return true, { keyword }
     end
   end
-  
-  return table_getn(matchedKeywords) > 0, matchedKeywords
+
+  return false, nil
 end
 
 -- [ IsMessageBlacklisted ]

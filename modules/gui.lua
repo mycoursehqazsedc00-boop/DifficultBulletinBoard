@@ -453,11 +453,7 @@ DBB2:RegisterModule("gui", function()
       for i = count, 1, -1 do
         local msg = DBB2.messages[i]
         if msg and rowIndex <= MAX_ROWS then
-          -- Upgrade translation lazily if WoWTranslate cached a DLL translation
-          if DBB2.api.UpgradeMessageTranslation then
-            DBB2.api.UpgradeMessageTranslation(msg)
-          end
-          -- Check message categories (cached per message)
+          -- Check message categories (cached per message; ON_TRANSLATED pushes upgrades)
           local categories = nil
           if DBB2.api.GetMessageCategories then
             categories = DBB2.api.GetMessageCategories(msg)
@@ -698,15 +694,7 @@ DBB2:RegisterModule("gui", function()
       if DBB2.Trace then
         DBB2:Trace("GUI", "UpdateCategories panel=" .. panelName)
       end
-      -- Lazily upgrade any CJK-origin messages cached by WoWTranslate before categorizing
-      if DBB2.api.UpgradeMessageTranslation and DBB2.messages then
-        for _, m in ipairs(DBB2.messages) do
-          if m._hasCJKOrigin and not m._wtUpgraded then
-            DBB2.api.UpgradeMessageTranslation(m)
-          end
-        end
-      end
-      -- Reset row pool
+      -- Reset row pool (ON_TRANSLATED pushes upgrades automatically)
       ResetRowPool()
       
       -- Hide all existing category frames

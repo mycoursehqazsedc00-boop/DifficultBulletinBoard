@@ -340,10 +340,16 @@ function DBB2.api.SetupChatFilter()
         -- Create our hook function
         -- Use closure to capture the frame index
         local frameIndex = i
-        chatFrame.AddMessage = function(self, msg, r, g, b, id)
+        chatFrame.AddMessage = function(self, msg, r, g, b, id, holdTime)
           -- Safety check: ensure we have a valid original to call
           local origToCall = DBB2.originalAddMessage[frameIndex]
           if not origToCall then
+            return
+          end
+
+          -- Skip ChatFrame2 (Combat Log) completely to avoid scanning combat spam
+          if frameIndex == 2 then
+            origToCall(self, msg, r, g, b, id, holdTime)
             return
           end
           
@@ -353,34 +359,25 @@ function DBB2.api.SetupChatFilter()
           local hideBlacklistedEnabled = DBB2_Config and DBB2_Config.blacklist and DBB2_Config.blacklist.hideFromChat
           
           if msg and (hideFromChatEnabled or hideBlacklistedEnabled) then
-            -- Normalize the formatted chat line into the same plain message body
-            -- used by CHAT_MSG_* events before applying blacklist/category checks.
+            -- Fast-path: only strip color/link escape sequences if '|' is present
             local cleanMsg = msg
-            -- Remove color codes |cXXXXXXXX and |r
-            cleanMsg = string_gsub(cleanMsg, "|c%x%x%x%x%x%x%x%x", "")
-            cleanMsg = string_gsub(cleanMsg, "|r", "")
-            -- Remove hyperlinks |H[player:NAME]|h[NAME]|h -> NAME
-            cleanMsg = string_gsub(cleanMsg, "|H[^|]*|h([^|]*)|h", "%1")
+            if string_find(cleanMsg, "|", 1, true) then
+              cleanMsg = string_gsub(cleanMsg, "|c%x%x%x%x%x%x%x%x", "")
+              cleanMsg = string_gsub(cleanMsg, "|r", "")
+              cleanMsg = string_gsub(cleanMsg, "|H[^|]*|h([^|]*)|h", "%1")
+            end
             
             local msgContent, extractedSender = ExtractFormattedMessageContent(cleanMsg)
-            
-            -- Try to extract sender name from message format
-            -- World format: "[5] [Sender]: message" (number = channel)
-            -- Hardcore format: "[H] [Sender]: message"
-            -- Guild format: "[Sender]: message"
-            local sender = nil
-            
-            sender = extractedSender
-            
-            -- Wrap in pcall to prevent errors from breaking chat
-            local success, shouldHide = pcall(DBB2.api.ShouldHideFromChat, cleanMsg, sender, msgContent)
-            if success and shouldHide then
-              return  -- Don't show this message
+            if extractedSender or hideFromChatEnabled or (DBB2_Config.blacklist and DBB2_Config.blacklist.enabled) then
+              local success, shouldHide = pcall(DBB2.api.ShouldHideFromChat, cleanMsg, extractedSender, msgContent)
+              if success and shouldHide then
+                return  -- Don't show this message
+              end
             end
           end
           
-          -- Call original function
-          origToCall(self, msg, r, g, b, id)
+          -- Call original function (preserving holdTime)
+          origToCall(self, msg, r, g, b, id, holdTime)
         end
       end
     end

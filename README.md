@@ -6,12 +6,14 @@ A World of Warcraft 1.12 / Turtle WoW addon that scans world chat and organizes 
 
 | Mod / Addon | Purpose in this addon | Required? |
 |---|---|---|
-| **[ClassicAPI](https://github.com/brues-code/ClassicAPI)** | Calls `GetCurrentChatGUID`, `GetPlayerInfoByGUID`, and `C_PlayerCache.GetPlayerInfoByName` to display sender names in their cross-faction class colors (`RAID_CLASS_COLORS`); `FlashClientIcon` to flash the taskbar on watched-category alerts while alt-tabbed; and `C_StringUtil.StripHyperlinks` for fast C++ hyperlink stripping. Falls back cleanly when absent. | Optional |
-| **UnitXP SP3** | Calls `UnitXP("notify", "taskbarIcon")` (5s cooldown) when a watched category notification fires while alt-tabbed. | Optional |
-| **[WoWTranslate](https://github.com/sanjaygbhat/wow-translate)** (v2.2 fork) | Subscribes to `WoWTranslate_RegisterCallback("ON_TRANSLATED")` for zero-duplicate push upgrades, uses `"LOW"` priority in `WoWTranslate_API.Translate`, and reuses `WoWTranslate_CacheGet`, `WoWTranslate_GetItemName`, `WoWTranslate_ReplaceItemNames`, and `WoWTranslate_CheckGlossaryExact` / `WoWTranslate_CheckGlossaryPartial`. Falls back to DBB2's built-in CN dictionaries when absent. | Optional |
+| **[ClassicAPI](https://github.com/brues-code/ClassicAPI)** | Calls `GetCurrentChatGUID`, `GetPlayerInfoByGUID`, and `C_PlayerCache.GetPlayerInfoByName` for cross-faction class colors (`RAID_CLASS_COLORS`); `FlashClientIcon` to flash the taskbar on watched-category alerts while alt-tabbed; and `C_StringUtil.StripHyperlinks` for fast C++ hyperlink stripping. Falls back cleanly when absent. | Optional |
+| **UnitXP SP3** | Calls `UnitXP("notify", "taskbarIcon")` (5s cooldown) when a watched-category notification fires while alt-tabbed. | Optional |
+| **[WoWTranslate](https://github.com/sanjaygbhat/wow-translate)** (Hub v3 fork) | Delegates CJK translation directly to Hub v3 (`WoWTranslate_LookupSync`, `WoWTranslate_ResolveOrQueue`, `WoWTranslate_ReconstructMessage`, and `ON_TRANSLATED` push updates) so DBB2 reuses WoWTranslate's `O(textLen)` Prefix Bucket glossary (`1,894` terms) + `5,834`-item index with zero duplicate DLL calls. Falls back to DBB2's built-in CN dictionaries when absent. | Optional |
 | **Meeting** | Shared Blacklist / Block Words synergy (`Meeting.CheckBlockWords`) and `Alt+Click` Quick-Apply bridge (`Meeting.QuickApply`) with hover tooltip when a sender has an active Meeting room. | Optional |
 
-No other client DLL mods (SuperWoW, Nampower, VanillaHelpers, WeirdUtils) are called by this addon.
+No other client DLL mods (SuperWoW, Nampower, VanillaHelpers, WeirdUtils) are called by this addon. Runs on strict Vanilla **Lua 5.0** (`## Interface: 11200`).
+
+---
 
 ## Features
 
@@ -19,38 +21,38 @@ No other client DLL mods (SuperWoW, Nampower, VanillaHelpers, WeirdUtils) are ca
 - **Group Finder** — locate groups for specific dungeons and raids with recommended level ranges and lockout indicators
 - **Profession Search** — quickly find players offering or seeking crafting services
 - **Hardcore Messages** — stay updated on hardcore deaths and level-ups
-- **Blacklist & Wildcard Filtering** — hide spam matching user-defined patterns
+- **Blacklist & Wildcard Filtering** — hide spam matching user-defined plain or wildcard patterns
 - **Expiration & Deduplication** — auto-expire old messages and replace stale entries from the same sender
-- **Notifications** — chat and raid-warning alerts with sound for watched categories
-- **CJK Translation & Font Support** — translates Chinese LFG messages into English with bundled CJK font support (`WarSansTT-Bliz-500.ttf`)
+- **Notifications** — chat and raid-warning alerts with sound and optional taskbar flash for watched categories
+- **CJK Translation & Font Support** — translates Chinese LFG messages into English (or active WoWTranslate target language) with bundled CJK font support (`WarSansTT-Bliz-500.ttf`)
 - **Minimap Button & Slash Commands** — `/dbb`
+
+---
 
 ## What Was Added / Improved
 
-### Freeze & Crash Fix (Opening / Refreshing the Board)
-- **Coalesced `OnShow` / `SwitchTab` double-update:** Opening the board previously triggered both `panel._needsContentUpdate` (from `SwitchTab`) and `DBB2.gui._needsDeferredUpdate` (from `OnShow`), rebuilding all rows twice on open. Now coalesced into a single deferred update.
-- **Cached `TruncateMessage` layout:** `TruncateMessage` previously ran a `SetText` + `GetStringWidth` binary search (~7–9 synchronous CJK font-layout calls per row) on every rebuild. Results are now cached per `(message, width, fontOffset)` (and skipped completely on unchanged rows), eliminating the ~5s freeze and preventing WoW 1.12.1 font-layout `ACCESS_VIOLATION` crashes.
-- **Cached `CategorizeMessage` per message:** Categorization results are now cached on each message object and invalidated only when `DBB2._catConfigRev` changes (tag/filter edits). `CategorizeMessage` also evaluates `MatchFilterTags` once per category type (`groups`, `professions`) instead of once per category, and `api/wildcards.lua` caches compiled Lua patterns.
-- **Idle-frame & layout overhead reduction:**
-  - `Logs` scroll frame now uses a dirty flag (`_logsDirty`) instead of scanning 50 rows and calling `UpdateScrollState()` every frame.
-  - Per-row hover handlers short-circuit `MouseIsOver(this)` before walking the frame hierarchy in `IsRowVisibleInScrollFrame`.
-  - `UpdateCategories` only calls `row:SetParent(catFrame)` when the parent actually changed, and `row:SetData` only re-anchors timestamp/message frames when `timeDisplayMode` changes.
+### Searching, Matching & Lua 5.0 Performance Overhaul
+- **`O(textLen)` Tag Prefix Bucket Prefilter (`api/categories.lua`):** Replaced linear scanning across all 56 categories (~208 tags) per message with a first-byte prefix bucket index (`BuildTagBucketIndex` + `FindCandidateCategories` with `nextByte`/`lastByte`/`minLen` prefiltering and word-start skip). Only candidate categories whose plain tag actually appears in the message (plus any wildcard categories) run full boundary and exclusion checks.
+- **Eliminated double categorization (`api/messages.lua`):** When optional Filter Tags are disabled (default), `AddMessage` reuses `fullCategories` as `baseCategories` instead of categorizing every incoming message twice (`-50%` categorization work).
+- **Precomputed tag metadata & byte-level boundaries:** `EnsureTagsPrecomputed` and `UpdateCategoryTags` precompute `_tagsLower`, `_tagsLen`, `_tagsIsWildcard`, and `_tagsCount` once (replacing repeated `ipairs` length loops and per-tag regex checks). `MatchMessageToCategory` uses integer `string.byte` ASCII boundary checks instead of allocating 1-char substrings.
+- **Fast-path exclusions, blacklists, wildcards & chat filter:**
+  - `env/tag_exclusions.lua`: Short-circuits backwards `|h[...]|h` hyperlink scanning when a message contains no `|h`.
+  - `api/blacklist.lua` & `api/wildcards.lua`: Early-returns on the first matching blacklist keyword, avoids allocating empty result tables, validates wildcard Lua patterns once at compile time (zero hot-path `pcall`), and avoids redundant `string.lower` calls.
+  - `api/chat_filter.lua`: Skips `ChatFrame2` (Combat Log) completely, preserves the 6th `holdTime` argument in `AddMessage` hooks, and skips `|c`/`|H` `gsub` stripping when no `|` is present.
+  - `api/utils.lua`: Localized `string.len`/`string.byte` inside `ContainsCJK`.
+- **Coalesced `0.15s` GUI refresh & `5s` expiry throttle:** Added `DBB2.api.ScheduleGUIRefresh()` on a single reusable hidden frame so World chat bursts and `ON_TRANSLATED` waves coalesce cleanly instead of rebuilding the UI 10–30 times/sec; throttled `RemoveExpiredMessages()` to once every 5 seconds.
 
-### WoWTranslate v2.2 Hub & Meeting Synergy
-- **Zero-duplicate `ON_TRANSLATED` push updates:** Subscribes to `WoWTranslate_RegisterCallback("ON_TRANSLATED")` so translations completed for live chat automatically upgrade `_translateMemo`, stored `DBB2.messages`, and visible tabs with zero duplicate DLL calls. Background fallback requests use `"LOW"` priority.
-- **Hyperlink-safe segmentation & item-link localization:** Extracts `|H...|h[...]|h` links before translation so dictionary rules never corrupt links, and localizes Chinese `|Hitem:...|h` names to English using `WoWTranslate_GetItemName` (client cache -> persistent store -> bundled 6,109-item table).
-- **Shared Blacklist with Meeting:** Messages or senders blocked in `Meeting` are automatically filtered in `DBB2` (and vice versa).
-- **Quick-Apply Bridge (`Alt+Click`):** Hovering a sender who has an active `Meeting` group shows their room summary in a tooltip; `Alt+Click` on their name opens `Meeting`'s Apply prompt directly.
+### WoWTranslate Hub v3 & Meeting Synergy
+- **Single-pass Hub v3 delegation (`api/translate_cn.lua`):** When `WoWTranslate` is installed, `TranslateCN` and `RequestAsyncTranslation` delegate directly to `WoWTranslate_LookupSync` and `WoWTranslate_ResolveOrQueue` — skipping DBB2's redundant 245-`gsub` `apply_phrases` and 1,127-entry `apply_misc` passes (kept as offline fallback when WoWTranslate is not installed).
+- **Multi-language target safety:** `TranslateCN` always resolves English for DBB2's English category tags even when `WoWTranslateDB.incomingToLang` is `"ko"` or `"es"` (preventing dropped messages), while `_translateMemo` automatically resets when `incomingToLang` changes and respects `TRANSLATE_MEMO_MAX`.
+- **Bucketed `O(1)` `ON_TRANSLATED` push updates:** `DBB2._messagesByRaw[rawText]` stores a bucket of matching message objects so duplicate World spam from multiple senders all upgrade cleanly in `O(1)`, skipping unrelated chat before running `WoWTranslate_ReconstructMessage`. Removed redundant per-row `UpgradeMessageTranslation` loops from `modules/gui.lua`.
+- **Zero wasted queue rejections:** Removed the pre-call `GetPendingCount() >= 3` gate so `WoWTranslate_ResolveOrQueue` can attach via `dedup_attached` (0 DLL slots), and only marks `_wtRequested = true` once actually queued or attached.
+- **Shared Blacklist & `Alt+Click` Quick-Apply Bridge:** Shared block-word filtering with `Meeting` and direct `Alt+Click` application to active `Meeting` groups.
 
-### Bug Fixes & Polish
-- **Checkbox tooltips & channel frame pooling:** Attached checkbox `OnEnter`/`OnLeave` handlers to `check.button` so channel/config tooltips display properly, and pooled `panel._channelPool` in `RenderChannelList` to eliminate permanent C++ Frame leaks.
-- **Notifications & UnitXP SP3:** Early-returned in `SendNotification` when Notification Mode is Off (`0`) so `duck.wav` no longer plays while muted; added feature-detected UnitXP SP3 taskbar notification (5s cooldown).
-- **Hardcore filter tags & Save/Reload:** Enabled `"hardcore"` in `MatchFilterTags` and flushed unsaved Custom Category tags on "Save & Reload".
-- **Tooltip clamping & truncation cache:** Fixed top-right screen clamp resetting horizontal flips, reset shared `titleLine` width/font state, included `useBuiltinCJKFont` in `TruncateMessage` cache keys, fixed `"2m"` → `"1m"` in `FormatRelativeTime`, refreshed active categorized tabs in `ClearMessages`, and fixed `UIParent:GetEffectiveScale()` during `Ctrl+Drag` minimap free-positioning.
+### Earlier Stability & UI Fixes (Retained)
+- Fixed the ~5s open/refresh freeze via coalesced `OnShow`/`SwitchTab` updates and cached `TruncateMessage` font layout, pooled channel checkboxes (no Frame leaks), cross-faction ClassicAPI class colors, UnitXP SP3 taskbar alerts, and `/dbb trace` / `/dbb perf` / `/dbb log` diagnostics.
 
-### Class-Colored Sender Names & Diagnostics
-- **Class-colored sender names:** Implemented `DBB2.api.GetSenderClassColor(sender)` using ClassicAPI's `C_PlayerCache.GetPlayerInfoByName` (cached per session, white fallback without ClassicAPI).
-- **Built-in tracing & perf counters:** Added `/dbb trace`, `/dbb perf`, and `/dbb log` for runtime diagnostics.
+---
 
 ## Usage
 

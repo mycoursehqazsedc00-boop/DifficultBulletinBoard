@@ -20,13 +20,23 @@ local string_lower = string.lower
 local string_find = string.find
 local string_sub = string.sub
 local string_len = string.len
+local string_byte = string.byte
 local string_gfind = string.gfind
 local string_gsub = string.gsub
 local table_insert = table.insert
 local table_concat = table.concat
 local table_getn = table.getn
 local ipairs = ipairs
+local pairs = pairs
 local math_abs = math.abs
+
+local function IsAsciiAlnumByte(b)
+  return b and ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122))
+end
+
+local function IsAsciiDigitByte(b)
+  return b and (b >= 48 and b <= 57)
+end
 
 -- =====================================================
 -- CATEGORY COLLAPSE STATE API
@@ -135,15 +145,19 @@ function DBB2.api.UpdateCategoryTags(categoryType, categoryName, newTags)
   local cat = DBB2.api.GetCategoryByName(categoryType, categoryName)
   if cat then
     cat.tags = newTags or {}
-    -- Pre-compute lowercase tags and their lengths for faster matching
+    -- Pre-compute lowercase tags, lengths, and wildcard flags for faster matching
     cat._tagsLower = {}
     cat._tagsLen = {}
+    cat._tagsIsWildcard = {}
     cat._nameLower = string_lower(cat.name or "")
-    for i, tag in ipairs(cat.tags) do
-      local lower = string_lower(tag)
+    local count = table_getn(cat.tags)
+    for i = 1, count do
+      local lower = string_lower(cat.tags[i])
       cat._tagsLower[i] = lower
       cat._tagsLen[i] = string_len(lower)
+      cat._tagsIsWildcard[i] = string_find(lower, "[%*%?%[%]%{%}\\]") ~= nil
     end
+    cat._tagsCount = count
     DBB2.api.InvalidateCategoryCache()
     return true
   end
@@ -157,40 +171,25 @@ local function EnsureTagsPrecomputed(category)
   if not category._nameLower then
     category._nameLower = string_lower(category.name or "")
   end
-  -- Always recompute if _tagsLower doesn't exist
-  if not category._tagsLower then
-    category._tagsLower = {}
-    category._tagsLen = {}
-    for i, tag in ipairs(category.tags or {}) do
-      local lower = string_lower(tag)
-      category._tagsLower[i] = lower
-      category._tagsLen[i] = string_len(lower)
-    end
+  local tags = category.tags
+  local tagsCount = tags and table_getn(tags) or 0
+  if category._tagsLower and category._tagsCount == tagsCount and category._tagsIsWildcard then
     return
   end
-  
-  -- Check if tags array length changed (recompute if so)
-  local tagsCount = 0
-  if category.tags then
-    for _ in ipairs(category.tags) do
-      tagsCount = tagsCount + 1
-    end
+
+  local tagsLower = {}
+  local tagsLen = {}
+  local tagsIsWildcard = {}
+  for i = 1, tagsCount do
+    local lower = string_lower(tags[i])
+    tagsLower[i] = lower
+    tagsLen[i] = string_len(lower)
+    tagsIsWildcard[i] = string_find(lower, "[%*%?%[%]%{%}\\]") ~= nil
   end
-  
-  local cachedCount = 0
-  for _ in ipairs(category._tagsLower) do
-    cachedCount = cachedCount + 1
-  end
-  
-  if tagsCount ~= cachedCount then
-    category._tagsLower = {}
-    category._tagsLen = {}
-    for i, tag in ipairs(category.tags or {}) do
-      local lower = string_lower(tag)
-      category._tagsLower[i] = lower
-      category._tagsLen[i] = string_len(lower)
-    end
-  end
+  category._tagsLower = tagsLower
+  category._tagsLen = tagsLen
+  category._tagsIsWildcard = tagsIsWildcard
+  category._tagsCount = tagsCount
 end
 
 -- [ SetCategorySelected ]
@@ -524,17 +523,7 @@ function DBB2.api.MatchMessageToCategory(message, category, ignoreSelected, cate
   if not ignoreSelected and not category.selected then
     return false
   end
-  if not category.tags then
-    return false
-  end
-  
-  -- Quick check: any tags at all?
-  local hasAnyTags = false
-  for _ in ipairs(category.tags) do
-    hasAnyTags = true
-    break
-  end
-  if not hasAnyTags then
+  if not category.tags or not category.tags[1] then
     return false
   end
   
@@ -555,21 +544,21 @@ function DBB2.api.MatchMessageToCategory(message, category, ignoreSelected, cate
   local msgLen = string_len(lowerMsg)
   local tagsLower = category._tagsLower
   local tagsLen = category._tagsLen
+  local tagsIsWildcard = category._tagsIsWildcard
+  local tagsCount = category._tagsCount or 0
+  local wcMatch = DBB2.api.wildcards and DBB2.api.wildcards.Match
   
-  -- Use ipairs instead of table.getn for Lua 5.0 compatibility
-  for i, lowerTag in ipairs(tagsLower) do
+  for i = 1, tagsCount do
+    local lowerTag = tagsLower[i]
     local tagLen = tagsLen[i]
 
-    -- Check if tag contains wildcard special characters
-    local isWildcard = string_find(lowerTag, "[%*%?%[%]%{%}\\]")
-
-    if isWildcard then
-      -- Use wildcard matching for patterns
-      if DBB2.api.MatchWildcard(lowerMsg, lowerTag) then
+    if tagsIsWildcard[i] then
+      -- Use wildcard matching for patterns (lowerMsg & lowerTag already lowercased)
+      if wcMatch and wcMatch(lowerMsg, lowerTag, false) then
         return true
       end
     else
-      -- Plain text matching with word boundaries
+      -- Plain text matching with word boundaries (byte-level checks, zero 1-char string allocs)
       local startPos = 1
 
       while true do
@@ -578,142 +567,68 @@ function DBB2.api.MatchMessageToCategory(message, category, ignoreSelected, cate
           break
         end
 
-        -- Check character before the match (must be start or non-alphanumeric)
-        local charBefore = ""
-        if foundPos > 1 then
-          charBefore = string_sub(lowerMsg, foundPos - 1, foundPos - 1)
-        end
+        local validBefore = (foundPos == 1) or not IsAsciiAlnumByte(string_byte(lowerMsg, foundPos - 1))
 
-        -- Check character after the match
         local afterPos = foundPos + tagLen
-        local charAfter = ""
-        if afterPos <= msgLen then
-          charAfter = string_sub(lowerMsg, afterPos, afterPos)
-        end
-
-        -- Check if boundaries are word boundaries (not letters or numbers)
-        local validBefore = (foundPos == 1) or not string_find(charBefore, "[%w]")
-
-        -- For validAfter, we allow 1-2 trailing digits (raid group sizes like
-        -- "zg15", "ony12") and also "x" + digits for run-count shorthand like "bmx2".
-        -- Special case: "aq" tag should only use direct numeric suffixes to
-        -- distinguish Temple (40) from Ruins (20).
         local validAfter = false
         if afterPos > msgLen then
-          -- End of message - valid
           validAfter = true
-        elseif not string_find(charAfter, "[%w]") then
-          -- Non-alphanumeric after - valid word boundary
-          validAfter = true
-        elseif string_find(charAfter, "%d") then
-          -- Digit after tag - check for raid group size pattern (1-2 digits)
-          local digit1 = charAfter
-          local digit2 = ""
-          local charAfterDigits = ""
-          local digitEndPos = afterPos + 1
-
-          -- Check for second digit
-          if digitEndPos <= msgLen then
-            local nextChar = string_sub(lowerMsg, digitEndPos, digitEndPos)
-            if string_find(nextChar, "%d") then
-              digit2 = nextChar
+        else
+          local bAfter = string_byte(lowerMsg, afterPos)
+          if not IsAsciiAlnumByte(bAfter) then
+            validAfter = true
+          elseif IsAsciiDigitByte(bAfter) then
+            -- Digit after tag - check for raid group size pattern (1-2 digits)
+            local digitEndPos = afterPos + 1
+            if digitEndPos <= msgLen and IsAsciiDigitByte(string_byte(lowerMsg, digitEndPos)) then
               digitEndPos = digitEndPos + 1
             end
-          end
+            local digitsFollowedByBoundary = (digitEndPos > msgLen) or not IsAsciiAlnumByte(string_byte(lowerMsg, digitEndPos))
 
-          -- Check character after the digits
-          if digitEndPos <= msgLen then
-            charAfterDigits = string_sub(lowerMsg, digitEndPos, digitEndPos)
-          end
-
-          -- Valid if digits are followed by word boundary
-          local digitsFollowedByBoundary = (digitEndPos > msgLen) or not string_find(charAfterDigits, "[%w]")
-
-          if digitsFollowedByBoundary then
-            -- Special handling for "aq" tag to distinguish Temple (40-man) from Ruins (20-man)
-            -- "aq40" -> Temple of Ahn'Qiraj only
-            -- "aq" + any other number (aq13, aq15, aq20, etc.) -> Ruins of Ahn'Qiraj
-            if lowerTag == "aq" then
-              local digitSuffix = digit1 .. digit2
-              -- Check which category we're matching against by looking at category name
-              local catNameLower = category._nameLower or string_lower(category.name or "")
-              if string_find(catNameLower, "temple") or string_find(catNameLower, "aq40") then
-                -- Temple of Ahn'Qiraj - only match "aq40"
-                if digitSuffix == "40" then
-                  validAfter = true
+            if digitsFollowedByBoundary then
+              if lowerTag == "aq" then
+                local digitSuffix = string_sub(lowerMsg, afterPos, digitEndPos - 1)
+                local catNameLower = category._nameLower or string_lower(category.name or "")
+                if string_find(catNameLower, "temple", 1, true) or string_find(catNameLower, "aq40", 1, true) then
+                  if digitSuffix == "40" then validAfter = true end
+                elseif string_find(catNameLower, "ruins", 1, true) or string_find(catNameLower, "aq20", 1, true) then
+                  if digitSuffix ~= "40" then validAfter = true end
                 end
-              elseif string_find(catNameLower, "ruins") or string_find(catNameLower, "aq20") then
-                -- Ruins of Ahn'Qiraj - match any number except "40"
-                if digitSuffix ~= "40" then
-                  validAfter = true
+              elseif lowerTag == "kara" then
+                local digitSuffix = string_sub(lowerMsg, afterPos, digitEndPos - 1)
+                local catNameLower = category._nameLower or string_lower(category.name or "")
+                if string_find(catNameLower, "upper", 1, true) or string_find(catNameLower, "ukh", 1, true) then
+                  if digitSuffix == "40" then validAfter = true end
+                elseif string_find(catNameLower, "lower", 1, true) or string_find(catNameLower, "lkh", 1, true) then
+                  if digitSuffix ~= "40" then validAfter = true end
                 end
+              else
+                validAfter = true
               end
-            -- Special handling for "kara" tag to distinguish Upper (40-man) from Lower (10-man)
-            -- "kara40" -> Upper Karazhan Halls only
-            -- "kara" + any other number (kara10, kara15, etc.) -> Lower Karazhan Halls
-            elseif lowerTag == "kara" then
-              local digitSuffix = digit1 .. digit2
-              local catNameLower = category._nameLower or string_lower(category.name or "")
-              if string_find(catNameLower, "upper") or string_find(catNameLower, "ukh") then
-                -- Upper Karazhan Halls - only match "kara40"
-                if digitSuffix == "40" then
-                  validAfter = true
-                end
-              elseif string_find(catNameLower, "lower") or string_find(catNameLower, "lkh") then
-                -- Lower Karazhan Halls - match any number except "40"
-                if digitSuffix ~= "40" then
-                  validAfter = true
-                end
-              end
-            else
-              -- For all other tags, allow any 1-2 digit suffix
-              validAfter = true
             end
-          end
-        elseif charAfter == "x" then
-          -- Support shorthand like "bmx2" or "mcx3" where the tag is followed by
-          -- a run-count marker instead of a direct size suffix.
-          local digitPos = afterPos + 1
-          local digit1 = ""
-          local digit2 = ""
-          local charAfterDigits = ""
-          
-          if digitPos <= msgLen then
-            digit1 = string_sub(lowerMsg, digitPos, digitPos)
-          end
-          
-          if string_find(digit1, "%d") then
-            digitPos = digitPos + 1
-            
-            if digitPos <= msgLen then
-              local nextChar = string_sub(lowerMsg, digitPos, digitPos)
-              if string_find(nextChar, "%d") then
-                digit2 = nextChar
+          elseif bAfter == 120 then -- 'x' shorthand like "bmx2" or "mcx3"
+            local digitPos = afterPos + 1
+            if digitPos <= msgLen and IsAsciiDigitByte(string_byte(lowerMsg, digitPos)) then
+              digitPos = digitPos + 1
+              if digitPos <= msgLen and IsAsciiDigitByte(string_byte(lowerMsg, digitPos)) then
                 digitPos = digitPos + 1
               end
-            end
-            
-            if digitPos <= msgLen then
-              charAfterDigits = string_sub(lowerMsg, digitPos, digitPos)
-            end
-            
-            if digitPos > msgLen or not string_find(charAfterDigits, "[%w]") then
-              validAfter = true
+              if digitPos > msgLen or not IsAsciiAlnumByte(string_byte(lowerMsg, digitPos)) then
+                validAfter = true
+              end
             end
           end
         end
 
         if validBefore and validAfter then
-          -- Check tag exclusions for false positives (uses DBB2.env.IsTagExcluded)
           if not DBB2.env.IsTagExcluded(lowerTag, lowerMsg, foundPos, tagLen, category) then
             return true
           end
         end
 
-        -- Continue searching from next position
         startPos = foundPos + 1
       end
-    end  -- end else (plain text matching)
+    end
   end
   return false
 end
@@ -738,8 +653,99 @@ local _catStringMemoRev = 0
 local _catStringMemoCount = 0
 local CAT_MEMO_MAX = 128
 
+-- O(textLen) first-byte prefix bucket prefilter across all 56 categories (~208 tags).
+-- Rebuilt automatically whenever DBB2._catConfigRev changes.
+local _tagBucketIndex = nil
+local _tagBucketIndexRev = -1
+
+local function BuildTagBucketIndex(rev)
+  local buckets = {}
+  local wildcardCats = { groups = {}, professions = {}, hardcore = {} }
+  local catTypes = { "groups", "professions", "hardcore" }
+
+  for ti = 1, 3 do
+    local ctype = catTypes[ti]
+    local catList = DBB2_Config.categories[ctype]
+    if catList then
+      for ci = 1, table_getn(catList) do
+        local cat = catList[ci]
+        if cat and cat.tags and cat.tags[1] then
+          EnsureTagsPrecomputed(cat)
+          local hasWildcard = false
+          for i = 1, cat._tagsCount do
+            if cat._tagsIsWildcard[i] then
+              hasWildcard = true
+            else
+              local lowerTag = cat._tagsLower[i]
+              local tlen = cat._tagsLen[i]
+              if tlen > 0 then
+                local b1 = string_byte(lowerTag, 1)
+                local bucket = buckets[b1]
+                if not bucket then
+                  bucket = { minLen = tlen, n = 0 }
+                  buckets[b1] = bucket
+                elseif tlen < bucket.minLen then
+                  bucket.minLen = tlen
+                end
+                local n = bucket.n + 1
+                bucket.n = n
+                bucket[n] = {
+                  tag      = lowerTag,
+                  tagLen   = tlen,
+                  nextByte = (tlen > 1) and string_byte(lowerTag, 2) or nil,
+                  lastByte = string_byte(lowerTag, tlen),
+                  cat      = cat,
+                }
+              end
+            end
+          end
+          cat._hasWildcard = hasWildcard
+          if hasWildcard then
+            table_insert(wildcardCats[ctype], cat)
+          end
+        end
+      end
+    end
+  end
+
+  _tagBucketIndex = { buckets = buckets, wildcardCats = wildcardCats }
+  _tagBucketIndexRev = rev
+  return _tagBucketIndex
+end
+
+-- Fast O(textLen) word-start scan returning a set of candidate categories whose plain tag
+-- appears in lowerMsg at a valid left word boundary.
+local function FindCandidateCategories(lowerMsg, idx)
+  local buckets = idx.buckets
+  local msgLen = string_len(lowerMsg)
+  local candSet = nil
+  local prevAlnum = false
+
+  for pos = 1, msgLen do
+    local b1 = string_byte(lowerMsg, pos)
+    if not prevAlnum then
+      local bucket = buckets[b1]
+      local remLen = msgLen - pos + 1
+      if bucket and remLen >= bucket.minLen then
+        local nextB = (remLen > 1) and string_byte(lowerMsg, pos + 1) or nil
+        for i = 1, bucket.n do
+          local e = bucket[i]
+          local endPos = pos + e.tagLen - 1
+          if endPos <= msgLen and (not e.nextByte or nextB == e.nextByte) and string_byte(lowerMsg, endPos) == e.lastByte then
+            if e.tagLen == 1 or string_sub(lowerMsg, pos, endPos) == e.tag then
+              if not candSet then candSet = {} end
+              candSet[e.cat] = true
+            end
+          end
+        end
+      end
+    end
+    prevAlnum = IsAsciiAlnumByte(b1)
+  end
+  return candSet
+end
+
 function DBB2.api.CategorizeMessage(message, ignoreSelected, ignoreFilterTags)
-  -- Create fresh result table each call (safer than pooling)
   if not message or message == "" or not DBB2_Config.categories then
     return { groups = {}, professions = {}, hardcore = {}, isHardcore = false }
   end
@@ -764,33 +770,48 @@ function DBB2.api.CategorizeMessage(message, ignoreSelected, ignoreFilterTags)
   }
   
   local lowerMsg = string_lower(message)
-  
-  -- Check groups (evaluate MatchFilterTags once per categoryType instead of per category)
+  local idx = (_tagBucketIndexRev == rev and _tagBucketIndex) or BuildTagBucketIndex(rev)
+  local candSet = FindCandidateCategories(lowerMsg, idx)
+  local wildcardCats = idx.wildcardCats
+
+  -- Check groups
   local groupsPassFilter = ignoreFilterTags or DBB2.api.MatchFilterTags(message, "groups")
-  if groupsPassFilter then
-    for _, cat in ipairs(DBB2_Config.categories.groups or {}) do
-      if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "groups", ignoreFilterTags, lowerMsg, true) then
-        table_insert(result.groups, cat.name)
+  if groupsPassFilter and (candSet or wildcardCats.groups[1]) then
+    local cats = DBB2_Config.categories.groups or {}
+    for ci = 1, table_getn(cats) do
+      local cat = cats[ci]
+      if (candSet and candSet[cat]) or cat._hasWildcard then
+        if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "groups", ignoreFilterTags, lowerMsg, true) then
+          table_insert(result.groups, cat.name)
+        end
       end
     end
   end
   
-  -- Check professions (evaluate MatchFilterTags once per categoryType instead of per category)
+  -- Check professions
   local profPassFilter = ignoreFilterTags or DBB2.api.MatchFilterTags(message, "professions")
-  if profPassFilter then
-    for _, cat in ipairs(DBB2_Config.categories.professions or {}) do
-      if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "professions", ignoreFilterTags, lowerMsg, true) then
-        table_insert(result.professions, cat.name)
+  if profPassFilter and (candSet or wildcardCats.professions[1]) then
+    local cats = DBB2_Config.categories.professions or {}
+    for ci = 1, table_getn(cats) do
+      local cat = cats[ci]
+      if (candSet and candSet[cat]) or cat._hasWildcard then
+        if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "professions", ignoreFilterTags, lowerMsg, true) then
+          table_insert(result.professions, cat.name)
+        end
       end
     end
   end
   
-  -- Check hardcore (respect hardcore filter tags if enabled)
-  if ignoreFilterTags or DBB2.api.MatchFilterTags(message, "hardcore") then
-    for _, cat in ipairs(DBB2_Config.categories.hardcore or {}) do
-      if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "hardcore", ignoreFilterTags, lowerMsg, true) then
-        table_insert(result.hardcore, cat.name)
-        result.isHardcore = true
+  -- Check hardcore
+  if (ignoreFilterTags or DBB2.api.MatchFilterTags(message, "hardcore")) and (candSet or wildcardCats.hardcore[1]) then
+    local cats = DBB2_Config.categories.hardcore or {}
+    for ci = 1, table_getn(cats) do
+      local cat = cats[ci]
+      if (candSet and candSet[cat]) or cat._hasWildcard then
+        if DBB2.api.MatchMessageToCategory(message, cat, ignoreSelected, "hardcore", ignoreFilterTags, lowerMsg, true) then
+          table_insert(result.hardcore, cat.name)
+          result.isHardcore = true
+        end
       end
     end
   end

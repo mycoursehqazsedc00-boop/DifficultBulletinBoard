@@ -220,42 +220,40 @@ DBB2.env.tagExclusions["dm"] = {
 -- @return          [boolean] true if match should be rejected, false if valid
 function DBB2.env.IsTagExcluded(tag, lowerMsg, foundPos, tagLen, category)
   -- Global exclusion: reject matches inside hyperlink brackets |h[...]|h
-  -- This prevents item/spell/quest links like [Maul] from matching tags
-  -- Only excludes REAL hyperlinks (with |h prefix), not manually typed [brackets]
-  -- Search backwards for '[' and check if preceded by '|h'
-  local bracketStart = nil
-  for i = foundPos, 1, -1 do
-    local char = string_sub(lowerMsg, i, i)
-    if char == "[" then
-      -- Check if this bracket is part of a hyperlink (preceded by |h)
-      if i >= 3 then
-        local prefix = string_sub(lowerMsg, i - 2, i - 1)
-        if prefix == "|h" then
-          bracketStart = i
-        end
-      end
-      break
-    elseif char == "]" then
-      break
-    end
-  end
-  
-  if bracketStart then
-    local matchEnd = foundPos + tagLen - 1
-    local msgLen = string_len(lowerMsg)
-    for i = matchEnd, msgLen do
+  -- Fast-skip when the message contains no hyperlinks at all (95%+ of chat lines)
+  if string_find(lowerMsg, "|h", 1, true) then
+    local bracketStart = nil
+    for i = foundPos, 1, -1 do
       local char = string_sub(lowerMsg, i, i)
-      if char == "]" then
-        -- Check if followed by |h (closing hyperlink)
-        if i + 2 <= msgLen then
-          local suffix = string_sub(lowerMsg, i + 1, i + 2)
-          if suffix == "|h" then
-            return true  -- Match is inside |h[...]|h hyperlink - reject it
+      if char == "[" then
+        if i >= 3 then
+          local prefix = string_sub(lowerMsg, i - 2, i - 1)
+          if prefix == "|h" then
+            bracketStart = i
           end
         end
         break
-      elseif char == "[" then
+      elseif char == "]" then
         break
+      end
+    end
+
+    if bracketStart then
+      local matchEnd = foundPos + tagLen - 1
+      local msgLen = string_len(lowerMsg)
+      for i = matchEnd, msgLen do
+        local char = string_sub(lowerMsg, i, i)
+        if char == "]" then
+          if i + 2 <= msgLen then
+            local suffix = string_sub(lowerMsg, i + 1, i + 2)
+            if suffix == "|h" then
+              return true
+            end
+          end
+          break
+        elseif char == "[" then
+          break
+        end
       end
     end
   end

@@ -209,30 +209,44 @@ function DBB2.api.wildcards.Match(text, wildcard, ignoreCase)
     searchWildcard = string_lower(wildcard)
   end
   
-  local pattern = _patternCache[searchWildcard]
-  if not pattern then
-    pattern = ConvertWildcardToLua(searchWildcard)
+  local entry = _patternCache[searchWildcard]
+  if not entry then
+    local compiled = ConvertWildcardToLua(searchWildcard)
+    -- Validate compiled pattern(s) once at compile time so hot-path matching skips pcall
+    local valid = true
+    if type(compiled) == "table" then
+      local safeList = {}
+      local n = 0
+      for i = 1, table_getn(compiled) do
+        local ok = pcall(string_find, "", compiled[i])
+        if ok then
+          n = n + 1
+          safeList[n] = compiled[i]
+        end
+      end
+      entry = { isTable = true, list = safeList, n = n }
+    else
+      local ok = pcall(string_find, "", compiled)
+      entry = { isTable = false, pat = ok and compiled or nil }
+    end
     if _patternCacheCount >= PATTERN_CACHE_MAX then
       _patternCache = {}
       _patternCacheCount = 0
     end
-    _patternCache[searchWildcard] = pattern
+    _patternCache[searchWildcard] = entry
     _patternCacheCount = _patternCacheCount + 1
   end
   
-  if type(pattern) == "table" then
-    -- Has alternations - try each pattern
-    for _, p in ipairs(pattern) do
-      local success, result = pcall(string_find, searchText, p)
-      if success and result then
+  if entry.isTable then
+    local list = entry.list
+    for i = 1, entry.n do
+      if string_find(searchText, list[i]) then
         return true
       end
     end
     return false
   else
-    -- Single pattern
-    local success, result = pcall(string_find, searchText, pattern)
-    return success and result ~= nil
+    return entry.pat ~= nil and string_find(searchText, entry.pat) ~= nil
   end
 end
 

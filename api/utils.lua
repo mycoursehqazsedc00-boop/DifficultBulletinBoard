@@ -183,16 +183,19 @@ end
 -- Used to decide whether a message needs the CJK font path.
 -- @param str  [string]  UTF-8 encoded string to test
 -- @return     [boolean]
+local _cjk_strlen  = string.len
+local _cjk_strbyte = string.byte
+
 function DBB2.api.ContainsCJK(str)
   if not str or str == "" then return false end
   local i = 1
-  local len = string.len(str)
+  local len = _cjk_strlen(str)
   while i <= len do
-    local b1 = string.byte(str, i)
+    local b1 = _cjk_strbyte(str, i)
     -- 3-byte UTF-8 sequence: 224–239
     if b1 and b1 >= 224 and b1 < 240 then
-      local b2 = string.byte(str, i + 1) or 0
-      local b3 = string.byte(str, i + 2) or 0
+      local b2 = _cjk_strbyte(str, i + 1) or 0
+      local b3 = _cjk_strbyte(str, i + 2) or 0
       -- Decode the codepoint
       local cp = ((b1 - 224) * 4096)
                + ((b2 - 128) * 64)

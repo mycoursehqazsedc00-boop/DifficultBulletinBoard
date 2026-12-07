@@ -24,10 +24,33 @@ local table_insert  = table.insert
 local table_sort    = table.sort
 local table_concat  = table.concat
 
--- Bounded session memoization for identical raw messages
+-- Bounded session memoization for identical raw messages (auto-resets on incomingToLang change)
 local _translateMemo = {}
 local _translateMemoCount = 0
+local _translateMemoLang = nil
 local TRANSLATE_MEMO_MAX = 200
+
+local function EnsureTranslateMemoLang()
+  local lang = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
+  if _translateMemoLang ~= lang then
+    _translateMemo = {}
+    _translateMemoCount = 0
+    _translateMemoLang = lang
+  end
+  return lang
+end
+
+local function SetTranslateMemo(raw, val)
+  EnsureTranslateMemoLang()
+  if _translateMemo[raw] == nil then
+    if _translateMemoCount >= TRANSLATE_MEMO_MAX then
+      _translateMemo = {}
+      _translateMemoCount = 0
+    end
+    _translateMemoCount = _translateMemoCount + 1
+  end
+  _translateMemo[raw] = val
+end
 
 -- =====================================================
 -- UTF-8 & HYPERLINK HELPERS
@@ -158,26 +181,33 @@ end
 -- PHRASE PASS
 -- =====================================================
 
+local _phrasesNormalized = false
+
+local function ReplaceGroupCompXY(a, b)
+  local have = tonumber(a) or 0
+  local need = tonumber(b) or 0
+  return "need " .. need .. " more (" .. have .. "/" .. (have + need) .. ") "
+end
+
 local function apply_phrases(text)
   if not dict_cn_phrases then return text end
   local count = table_getn(dict_cn_phrases)
+  if not _phrasesNormalized then
+    for i = 1, count do
+      local rule = dict_cn_phrases[i]
+      if rule.cn and type(rule.en) == "string" and string_sub(rule.en, -1) ~= " " then
+        rule.en = rule.en .. " "
+      end
+    end
+    _phrasesNormalized = true
+  end
   for i = 1, count do
     local rule = dict_cn_phrases[i]
     if rule.cn and rule.en then
-      local replacement = rule.en
-      if type(replacement) == "string" and string_sub(replacement, -1) ~= " " then
-        replacement = replacement .. " "
-      end
-      text = string_gsub(text, rule.cn, replacement)
+      text = string_gsub(text, rule.cn, rule.en)
     end
   end
-  -- Group composition: X=Y means "X have joined, need Y more", total = X+Y
-  -- e.g. "3=2" -> "need 2 more (3/5)"
-  text = string_gsub(text, "(%d+)=(%d+)", function(a, b)
-    local have = tonumber(a) or 0
-    local need = tonumber(b) or 0
-    return "need " .. need .. " more (" .. have .. "/" .. (have + need) .. ") "
-  end)
+  text = string_gsub(text, "(%d+)=(%d+)", ReplaceGroupCompXY)
   return text
 end
 
@@ -255,53 +285,37 @@ local function apply_misc(text)
   return table_concat(out)
 end
 
--- Translates a single plain-text (non-hyperlink) segment
+-- Translates a single plain-text (non-hyperlink) segment.
+-- When WoWTranslate is installed, delegates to WoWTranslate's O(textLen) Integer Prefix Bucket
+-- Glossary + 5,834-item index and skips DBB2's redundant 245-gsub phrase/misc passes.
 local function TranslateTextSegment(seg)
   if not seg or seg == "" then return seg end
   if not DBB2.api.ContainsCJK(seg) then
     return seg
   end
 
-  -- 1. WoWTranslate exact glossary match
-  if type(WoWTranslate_CheckGlossaryExact) == "function" then
-    local exact = WoWTranslate_CheckGlossaryExact(seg)
-    if exact then
-      if DBB2 and DBB2.perf then
-        DBB2.perf.wtGlossaryHits = DBB2.perf.wtGlossaryHits + 1
+  local hasWT = (type(WoWTranslate_CheckGlossaryPartial) == "function")
+  if hasWT then
+    if type(WoWTranslate_CheckGlossaryExact) == "function" then
+      local exact = WoWTranslate_CheckGlossaryExact(seg)
+      if exact then
+        if DBB2 and DBB2.perf then DBB2.perf.wtGlossaryHits = DBB2.perf.wtGlossaryHits + 1 end
+        return exact
       end
-      return exact
     end
-  end
-
-  local result = seg
-
-  -- 2. WoWTranslate plain-text Chinese item names (5,233 items >= 4 CJK chars)
-  if type(WoWTranslate_ReplaceItemNames) == "function" then
-    local replaced = WoWTranslate_ReplaceItemNames(result)
-    if replaced then
-      result = replaced
-    end
-  end
-
-  -- 3. DBB2 ordered LFG phrase rules (handles X=Y, role combos, level patterns)
-  result = apply_phrases(result)
-
-  -- 4. WoWTranslate partial glossary (850+ terms + 58 Turtle WoW shorthands)
-  if DBB2.api.ContainsCJK(result) and type(WoWTranslate_CheckGlossaryPartial) == "function" then
-    local partial = WoWTranslate_CheckGlossaryPartial(result, false)
+    local partial = WoWTranslate_CheckGlossaryPartial(seg, true)
     if partial then
-      result = partial
-      if DBB2 and DBB2.perf then
-        DBB2.perf.wtGlossaryHits = DBB2.perf.wtGlossaryHits + 1
-      end
+      if DBB2 and DBB2.perf then DBB2.perf.wtGlossaryHits = DBB2.perf.wtGlossaryHits + 1 end
+      return partial
     end
+    return seg
   end
 
-  -- 5. DBB2 misc dictionary fallback for any remaining CJK
+  -- Offline fallback when WoWTranslate is not installed
+  local result = apply_phrases(seg)
   if DBB2.api.ContainsCJK(result) then
     result = apply_misc(result)
   end
-
   return result
 end
 
@@ -314,6 +328,7 @@ function DBB2.api.TranslateCN(message)
     return message
   end
 
+  local activeTarget = EnsureTranslateMemoLang()
   local memo = _translateMemo[message]
   if memo ~= nil then
     return memo
@@ -326,32 +341,27 @@ function DBB2.api.TranslateCN(message)
     return message
   end
 
-  local segments = SegmentLinks(message)
-
-  -- Tier 1: Check WoWTranslate User Dictionary / Ranked Cache / Shared Dictionary (target-scoped)
-  if hasCJK and type(WoWTranslate_CacheGet) == "function" then
-    local wtKey = (type(WoWTranslate_GetCacheKeyForTarget) == "function")
-      and WoWTranslate_GetCacheKeyForTarget(message) or message
-    local cached, found = WoWTranslate_CacheGet(wtKey)
-    if found and cached and cached ~= "" then
-      local out = ReconstructWithLinks(segments, cached)
-      out = string_gsub(out, "%s+", " ")
+  -- Tier 1 (Hub v3): Always resolve English here so DBB2's English category tags match
+  -- even when WoWTranslateDB.incomingToLang is "ko"/"es" (display upgrades asynchronously via ON_TRANSLATED).
+  if hasCJK and type(WoWTranslate_LookupSync) == "function" then
+    local syncOut, resolved = WoWTranslate_LookupSync(message, "en")
+    if resolved and syncOut and syncOut ~= "" then
+      local out = string_gsub(syncOut, "%s+", " ")
       out = string_gsub(out, "%s+$", "")
       if DBB2 and DBB2.perf then
         DBB2.perf.wtCacheHits = DBB2.perf.wtCacheHits + 1
       end
       if DBB2 and DBB2.Trace then
-        DBB2:Trace("TRANSLATE", "wt_cache hit: " .. string_sub(out, 1, 60))
+        DBB2:Trace("TRANSLATE", "wt_hub_sync hit: " .. string_sub(out, 1, 60))
       end
-      if _translateMemoCount >= TRANSLATE_MEMO_MAX then
-        _translateMemo = {}
-        _translateMemoCount = 0
+      if activeTarget == "en" then
+        SetTranslateMemo(message, out)
       end
-      _translateMemo[message] = out
-      _translateMemoCount = _translateMemoCount + 1
       return out
     end
   end
+
+  local segments = SegmentLinks(message)
 
   -- Translate only text segments; hyperlinks stay protected and item links are localized
   local outParts = {}
@@ -368,12 +378,9 @@ function DBB2.api.TranslateCN(message)
   result = string_gsub(result, "%s+", " ")
   result = string_gsub(result, "%s+$", "")
 
-  if _translateMemoCount >= TRANSLATE_MEMO_MAX then
-    _translateMemo = {}
-    _translateMemoCount = 0
+  if activeTarget == "en" then
+    SetTranslateMemo(message, result)
   end
-  _translateMemo[message] = result
-  _translateMemoCount = _translateMemoCount + 1
 
   return result
 end
@@ -440,17 +447,71 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
   if not WoWTranslate_API.IsAvailable() then
     return false
   end
-  if type(WoWTranslate_API.GetPendingCount) == "function" and WoWTranslate_API.GetPendingCount() >= 3 then
-    return false
-  end
   local raw = msgObj._rawMessage
   if not raw or raw == "" then
     return false
   end
-  if not DBB2.api.ContainsCJK(msgObj.message) then
+
+  local activeTarget = EnsureTranslateMemoLang()
+
+  local function ApplyAsyncResult(finalText)
+    if not finalText or finalText == "" then return end
+    finalText = string_gsub(finalText, "%s+", " ")
+    finalText = string_gsub(finalText, "%s+$", "")
+    if finalText ~= "" and finalText ~= msgObj.message then
+      if activeTarget ~= "en" and not msgObj._catText then
+        msgObj._catText = msgObj.message
+      end
+      if activeTarget == "en" then
+        SetTranslateMemo(raw, finalText)
+      end
+      msgObj.message = finalText
+      msgObj._catCache = nil
+      msgObj._cleanLower = nil
+      msgObj._wtUpgraded = true
+      if DBB2 and DBB2.perf then
+        DBB2.perf.wtAsyncUpgrades = DBB2.perf.wtAsyncUpgrades + 1
+      end
+      if DBB2 and DBB2.Trace then
+        DBB2:Trace("TRANSLATE", "async DLL upgrade: " .. string_sub(finalText, 1, 60))
+      end
+      if DBB2.api.ScheduleGUIRefresh then
+        DBB2.api.ScheduleGUIRefresh()
+      end
+    end
+  end
+
+  -- Hub v3 single-pass fast-path: let Hub decide dedup_attached (0 DLL slots) before queue limits.
+  -- Only mark _wtRequested = true when actually resolved, queued, or attached.
+  if type(WoWTranslate_ResolveOrQueue) == "function" then
+    local syncText, status = WoWTranslate_ResolveOrQueue(raw, function(finalText)
+      ApplyAsyncResult(finalText)
+    end, "LOW")
+    if syncText then
+      msgObj._wtRequested = true
+      ApplyAsyncResult(syncText)
+      return true
+    end
+    if status == "queued" or status == "dedup_attached" then
+      msgObj._wtRequested = true
+      return true
+    end
     return false
   end
 
+  -- Hub v2 / Legacy fallbacks respect pending count cap
+  if type(WoWTranslate_API.GetPendingCount) == "function" and WoWTranslate_API.GetPendingCount() >= 3 then
+    return false
+  end
+  msgObj._wtRequested = true
+
+  if type(WoWTranslate_TranslateExternal) == "function" then
+    return WoWTranslate_TranslateExternal(raw, function(finalText)
+      ApplyAsyncResult(finalText)
+    end, "LOW")
+  end
+
+  -- Legacy fallback for older WoWTranslate versions
   local segments = SegmentLinks(raw)
   local parts = {}
   local linkIndex = 0
@@ -467,50 +528,7 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
   local plainText = table_concat(parts)
   if plainText == "" then return false end
 
-  msgObj._wtRequested = true
-  local activeTarget = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
-
-  local function ApplyAsyncResult(finalText)
-    if not finalText or finalText == "" then return end
-    finalText = string_gsub(finalText, "%s+", " ")
-    finalText = string_gsub(finalText, "%s+$", "")
-    if finalText ~= "" and finalText ~= msgObj.message then
-      if activeTarget ~= "en" and not msgObj._catText then
-        msgObj._catText = msgObj.message
-      end
-      _translateMemo[raw] = finalText
-      msgObj.message = finalText
-      msgObj._catCache = nil
-      msgObj._cleanLower = nil
-      msgObj._wtUpgraded = true
-      if DBB2 and DBB2.perf then
-        DBB2.perf.wtAsyncUpgrades = DBB2.perf.wtAsyncUpgrades + 1
-      end
-      if DBB2 and DBB2.Trace then
-        DBB2:Trace("TRANSLATE", "async DLL upgrade: " .. string_sub(finalText, 1, 60))
-      end
-      if DBB2.gui and DBB2.gui:IsShown() then
-        if DBB2.gui.UpdateMessages then DBB2.gui:UpdateMessages() end
-        if DBB2.gui.tabs and DBB2.gui.tabs.activeTab then
-          local activeTab = DBB2.gui.tabs.activeTab
-          if activeTab == "Groups" or activeTab == "Professions" or activeTab == "Hardcore" then
-            local panel = DBB2.gui.tabs.panels[activeTab]
-            if panel and panel.UpdateCategories then panel.UpdateCategories() end
-          end
-        end
-      end
-    end
-  end
-
-  -- Hub v2 fast-path: delegates full pipeline (KO/ES/EN glossaries, X=Y, item pivot, placeholders)
-  if type(WoWTranslate_TranslateExternal) == "function" then
-    return WoWTranslate_TranslateExternal(raw, function(finalText, err)
-      ApplyAsyncResult(finalText)
-    end, "LOW")
-  end
-
-  -- Legacy fallback for older WoWTranslate versions
-  return WoWTranslate_API.Translate(plainText, function(translation, err)
+  return WoWTranslate_API.Translate(plainText, function(translation)
     if not translation or translation == "" then return end
     if type(WoWTranslate_CacheSave) == "function" then
       WoWTranslate_CacheSave(raw, translation)
@@ -519,7 +537,7 @@ function DBB2.api.RequestAsyncTranslation(msgObj)
   end, "zh", "LOW")
 end
 
--- Subscribe to WoWTranslate Hub ON_TRANSLATED push events (zero duplicate DLL calls)
+-- Subscribe to WoWTranslate Hub ON_TRANSLATED push events (O(1) message lookup + debounced UI)
 local wtSubFrame = CreateFrame("Frame")
 wtSubFrame:RegisterEvent("PLAYER_LOGIN")
 wtSubFrame:SetScript("OnEvent", function()
@@ -528,33 +546,38 @@ wtSubFrame:SetScript("OnEvent", function()
     if not rawText or rawText == "" or not translated or translated == "" then return end
     local activeTarget = (WoWTranslateDB and WoWTranslateDB.incomingToLang) or "en"
     if targetLang and targetLang ~= activeTarget then return end
-    local segments = SegmentLinks(rawText)
-    local upgraded = ReconstructWithLinks(segments, translated)
+
+    -- O(1) fast-skip: ignore chat translations that DBB2 never stored
+    local targetBucket = DBB2 and DBB2._messagesByRaw and DBB2._messagesByRaw[rawText]
+    if not targetBucket then return end
+    local bucketCount = table_getn(targetBucket)
+    if bucketCount == 0 then return end
+
+    local upgraded
+    if type(WoWTranslate_ReconstructMessage) == "function" then
+      upgraded = WoWTranslate_ReconstructMessage(rawText, translated)
+    else
+      upgraded = ReconstructWithLinks(SegmentLinks(rawText), translated)
+    end
     upgraded = string_gsub(upgraded, "%s+", " ")
     upgraded = string_gsub(upgraded, "%s+$", "")
     if upgraded == "" then return end
 
-    if _translateMemo[rawText] == nil then
-      if _translateMemoCount >= TRANSLATE_MEMO_MAX then
-        _translateMemo = {}
-        _translateMemoCount = 0
-      end
-      _translateMemoCount = _translateMemoCount + 1
+    if activeTarget == "en" then
+      SetTranslateMemo(rawText, upgraded)
     end
-    _translateMemo[rawText] = upgraded
 
-    if not DBB2 or not DBB2.messages then return end
     local anyChanged = false
-    for i = 1, table.getn(DBB2.messages) do
-      local m = DBB2.messages[i]
-      if m and m._rawMessage == rawText and m.message ~= upgraded then
-        if activeTarget ~= "en" and not m._catText then
-          m._catText = m.message
+    for i = 1, bucketCount do
+      local targetMsg = targetBucket[i]
+      if targetMsg and targetMsg.message ~= upgraded then
+        if activeTarget ~= "en" and not targetMsg._catText then
+          targetMsg._catText = targetMsg.message
         end
-        m.message = upgraded
-        m._catCache = nil
-        m._cleanLower = nil
-        m._wtUpgraded = true
+        targetMsg.message = upgraded
+        targetMsg._catCache = nil
+        targetMsg._cleanLower = nil
+        targetMsg._wtUpgraded = true
         anyChanged = true
       end
     end
@@ -562,15 +585,8 @@ wtSubFrame:SetScript("OnEvent", function()
       if DBB2.perf then
         DBB2.perf.wtAsyncUpgrades = (DBB2.perf.wtAsyncUpgrades or 0) + 1
       end
-      if DBB2.gui and DBB2.gui:IsShown() then
-        if DBB2.gui.UpdateMessages then DBB2.gui:UpdateMessages() end
-        if DBB2.gui.tabs and DBB2.gui.tabs.activeTab then
-          local activeTab = DBB2.gui.tabs.activeTab
-          if activeTab == "Groups" or activeTab == "Professions" or activeTab == "Hardcore" then
-            local panel = DBB2.gui.tabs.panels[activeTab]
-            if panel and panel.UpdateCategories then panel.UpdateCategories() end
-          end
-        end
+      if DBB2.api.ScheduleGUIRefresh then
+        DBB2.api.ScheduleGUIRefresh()
       end
     end
   end)

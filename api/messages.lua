@@ -17,42 +17,24 @@ local ipairs = ipairs
 
 -- Constants
 local MAX_MESSAGES = 100
+local EXPIRE_CHECK_INTERVAL = 5
+local GUI_REFRESH_DEBOUNCE = 0.15
 
--- =====================
--- MESSAGE API
--- =====================
-
--- [ RemoveExpiredMessages ]
--- Removes messages older than the configured expire time
--- Called periodically to clean up old messages
-function DBB2.api.RemoveExpiredMessages()
-  local expireMinutes = DBB2_Config.messageExpireMinutes or 15
-  if expireMinutes <= 0 then
-    return
-  end
-  
-  local expireSeconds = expireMinutes * 60
-  local currentTime = time()
-  local removed = false
-  
-  -- Remove from oldest to newest (start from beginning)
-  for i = table_getn(DBB2.messages), 1, -1 do
-    local msg = DBB2.messages[i]
-    local age = currentTime - (msg.time or 0)
-    
-    if age > expireSeconds then
-      table_remove(DBB2.messages, i)
-      removed = true
-    end
-  end
-  
-  -- Update GUI if messages were removed and GUI is visible
-  if removed and DBB2.gui and DBB2.gui:IsShown() then
+local _lastExpireCheck = 0
+local _guiRefreshPending = false
+local _guiRefreshElapsed = 0
+local _guiRefreshFrame = CreateFrame("Frame")
+_guiRefreshFrame:Hide()
+_guiRefreshFrame:SetScript("OnUpdate", function()
+  _guiRefreshElapsed = _guiRefreshElapsed + arg1
+  if _guiRefreshElapsed < GUI_REFRESH_DEBOUNCE then return end
+  _guiRefreshElapsed = 0
+  _guiRefreshPending = false
+  _guiRefreshFrame:Hide()
+  if DBB2.gui and DBB2.gui:IsShown() then
     if DBB2.gui.UpdateMessages then
       DBB2.gui:UpdateMessages()
     end
-    
-    -- Update active categorized tab if showing
     if DBB2.gui.tabs and DBB2.gui.tabs.activeTab then
       local activeTab = DBB2.gui.tabs.activeTab
       if activeTab == "Groups" or activeTab == "Professions" or activeTab == "Hardcore" then
@@ -62,6 +44,83 @@ function DBB2.api.RemoveExpiredMessages()
         end
       end
     end
+  end
+end)
+
+-- Debounced GUI refresh so chat bursts / ON_TRANSLATED waves coalesce into ~6 FPS max redraws
+function DBB2.api.ScheduleGUIRefresh()
+  if not DBB2.gui or not DBB2.gui:IsShown() then return end
+  if not _guiRefreshPending then
+    _guiRefreshPending = true
+    _guiRefreshElapsed = 0
+    _guiRefreshFrame:Show()
+  end
+end
+
+-- Fast O(1) index from raw message text -> list of stored message objects (handles duplicate spam from multiple senders)
+DBB2._messagesByRaw = DBB2._messagesByRaw or {}
+
+local function RegisterRawMessage(raw, msgObj)
+  if not raw or not msgObj then return end
+  local bucket = DBB2._messagesByRaw[raw]
+  if not bucket then
+    DBB2._messagesByRaw[raw] = { msgObj }
+  else
+    table_insert(bucket, msgObj)
+  end
+end
+
+local function UnregisterRawMessage(raw, msgObj)
+  if not raw or not msgObj then return end
+  local bucket = DBB2._messagesByRaw[raw]
+  if not bucket then return end
+  for i = table_getn(bucket), 1, -1 do
+    if bucket[i] == msgObj then
+      table_remove(bucket, i)
+      break
+    end
+  end
+  if table_getn(bucket) == 0 then
+    DBB2._messagesByRaw[raw] = nil
+  end
+end
+
+-- =====================
+-- MESSAGE API
+-- =====================
+
+-- [ RemoveExpiredMessages ]
+-- Removes messages older than the configured expire time
+-- Called periodically to clean up old messages
+function DBB2.api.RemoveExpiredMessages(force)
+  local expireMinutes = DBB2_Config.messageExpireMinutes or 15
+  if expireMinutes <= 0 then
+    return
+  end
+
+  local currentTime = time()
+  if not force and (currentTime - _lastExpireCheck) < EXPIRE_CHECK_INTERVAL then
+    return
+  end
+  _lastExpireCheck = currentTime
+
+  local expireSeconds = expireMinutes * 60
+  local removed = false
+  
+  -- Remove from oldest to newest (start from beginning)
+  for i = table_getn(DBB2.messages), 1, -1 do
+    local msg = DBB2.messages[i]
+    local age = currentTime - (msg.time or 0)
+    
+    if age > expireSeconds then
+      UnregisterRawMessage(msg._rawMessage, msg)
+      table_remove(DBB2.messages, i)
+      removed = true
+    end
+  end
+  
+  if removed then
+    DBB2.api.ScheduleGUIRefresh()
   end
 end
 
@@ -189,6 +248,7 @@ function DBB2.api.RemovePreviousMessageFromSameSender(sender, newCategories, ign
         
         -- Remove the old message if categories overlap
         if hasOverlap then
+          UnregisterRawMessage(msg._rawMessage, msg)
           table_remove(DBB2.messages, i)
           return true
         end
@@ -222,12 +282,15 @@ function DBB2.api.AddMessage(message, sender, channel, msgType, senderGuid)
   local hasCJKOrigin = DBB2.api.ContainsCJK(rawMessage)
   message = DBB2.api.TranslateCN(rawMessage)
 
-  -- Categorize twice:
-  -- 1) fullCategories respects filter tags and controls what is actually stored/shown
-  -- 2) baseCategories ignores filter tags so a newer reworded message can still clear
-  --    an older same-sender entry for the same run instead of leaving stale GUI data behind
+  -- Only run the second base-category pass when optional filter tags are actually enabled.
+  -- When filter tags are off (the default), fullCategories == baseCategories (saves 50% work).
+  local anyFilterTagsEnabled = DBB2.api.IsFilterTagsEnabled and (
+    DBB2.api.IsFilterTagsEnabled("groups")
+    or DBB2.api.IsFilterTagsEnabled("professions")
+    or DBB2.api.IsFilterTagsEnabled("hardcore")
+  )
   local fullCategories = DBB2.api.CategorizeMessage(message, true)
-  local baseCategories = DBB2.api.CategorizeMessage(message, true, true)
+  local baseCategories = anyFilterTagsEnabled and DBB2.api.CategorizeMessage(message, true, true) or fullCategories
   
   -- Check if message matches any category (ignoring enabled state)
   -- This ensures duplicate filter works for all category patterns
@@ -294,6 +357,7 @@ function DBB2.api.AddMessage(message, sender, channel, msgType, senderGuid)
     type = msgType or ""
   }
   table_insert(DBB2.messages, storedObj)
+  RegisterRawMessage(rawMessage, storedObj)
 
   if hasCJKOrigin and DBB2.api.RequestAsyncTranslation and DBB2.api.ContainsCJK(message) then
     DBB2.api.RequestAsyncTranslation(storedObj)
@@ -301,27 +365,14 @@ function DBB2.api.AddMessage(message, sender, channel, msgType, senderGuid)
   
   -- Keep only last MAX_MESSAGES messages
   if table_getn(DBB2.messages) > MAX_MESSAGES then
-    table_remove(DBB2.messages, 1)
+    local evicted = table_remove(DBB2.messages, 1)
+    if evicted then
+      UnregisterRawMessage(evicted._rawMessage, evicted)
+    end
   end
   
-  -- Update GUI if visible
-  if DBB2.gui and DBB2.gui:IsShown() then
-    -- Update logs tab
-    if DBB2.gui.UpdateMessages then
-      DBB2.gui:UpdateMessages()
-    end
-    
-    -- Update active categorized tab if showing
-    if DBB2.gui.tabs and DBB2.gui.tabs.activeTab then
-      local activeTab = DBB2.gui.tabs.activeTab
-      if activeTab == "Groups" or activeTab == "Professions" or activeTab == "Hardcore" then
-        local panel = DBB2.gui.tabs.panels[activeTab]
-        if panel and panel.UpdateCategories then
-          panel.UpdateCategories()
-        end
-      end
-    end
-  end
+  -- Coalesced GUI refresh if visible
+  DBB2.api.ScheduleGUIRefresh()
 end
 
 -- [ GetMessages ]
@@ -343,6 +394,7 @@ end
 -- return:      [boolean]       true (always succeeds)
 function DBB2.api.ClearMessages()
   DBB2.messages = {}
+  DBB2._messagesByRaw = {}
   
   -- Update GUI if visible (logs and active categorized tab)
   if DBB2.gui and DBB2.gui:IsShown() then
