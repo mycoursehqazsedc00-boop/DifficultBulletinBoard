@@ -7,9 +7,9 @@ A World of Warcraft 1.12 / Turtle WoW addon that scans world chat and organizes 
 | Mod / Addon | Purpose in this addon | Required? |
 |---|---|---|
 | **[ClassicAPI](https://github.com/brues-code/ClassicAPI)** | Calls `GetCurrentChatGUID`, `GetPlayerInfoByGUID`, and `C_PlayerCache.GetPlayerInfoByName` for cross-faction class colors (`RAID_CLASS_COLORS`); `FlashClientIcon` to flash the taskbar on watched-category alerts while alt-tabbed; and `C_StringUtil.StripHyperlinks` for fast C++ hyperlink stripping. Falls back cleanly when absent. | Optional |
-| **UnitXP SP3** | Calls `UnitXP("notify", "taskbarIcon")` (5s cooldown) when a watched-category notification fires while alt-tabbed. | Optional |
-| **[WoWTranslate](https://github.com/sanjaygbhat/wow-translate)** (Hub v3 fork) | Delegates CJK translation directly to Hub v3 (`WoWTranslate_LookupSync`, `WoWTranslate_ResolveOrQueue`, `WoWTranslate_ReconstructMessage`, and `ON_TRANSLATED` push updates) so DBB2 reuses WoWTranslate's `O(textLen)` Prefix Bucket glossary (`1,894` terms) + `5,834`-item index with zero duplicate DLL calls. Falls back to DBB2's built-in CN dictionaries when absent. | Optional |
-| **Meeting** | Shared Blacklist / Block Words synergy (`Meeting.CheckBlockWords`) and `Alt+Click` Quick-Apply bridge (`Meeting.QuickApply`) with hover tooltip when a sender has an active Meeting room. | Optional |
+| **[UnitXP SP3](https://codeberg.org/konaka/UnitXP_SP3)** | Calls `UnitXP("notify", "taskbarIcon")` (5s cooldown) when a watched-category notification fires while alt-tabbed. | Optional |
+| **[WoWTranslate](https://github.com/mycoursehqazsedc00-boop/WoWTranslate)** (Hub v3 fork) | Delegates CJK translation directly to Hub v3 (`WoWTranslate_LookupSync`, `WoWTranslate_ResolveOrQueue`, `WoWTranslate_ReconstructMessage`, and `ON_TRANSLATED` push updates) so DBB2 reuses WoWTranslate's `O(textLen)` Prefix Bucket glossary (`1,894` terms) + `5,834`-item index with zero duplicate DLL calls. Falls back to DBB2's built-in CN dictionaries when absent. | Optional |
+| **[Meeting](https://github.com/mycoursehqazsedc00-boop/Meeting)** | Shared Blacklist / Block Words synergy (`Meeting.CheckBlockWords`) and `Alt+Click` Quick-Apply bridge (`Meeting.QuickApply`) with hover tooltip when a sender has an active Meeting room. | Optional |
 
 No other client DLL mods (SuperWoW, Nampower, VanillaHelpers, WeirdUtils) are called by this addon. Runs on strict Vanilla **Lua 5.0** (`## Interface: 11200`).
 
